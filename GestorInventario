@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>StockStep - Gestión de Inventario</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #f1f5f9; }
+        .sidebar { background-color: #ffffff; border-right: 1px solid #e2e8f0; }
+        .sidebar-link { transition: all 0.2s ease-in-out; }
+        .sidebar-link.active, .sidebar-link:hover { background-color: #f1f5f9; color: #4f46e5; }
+        .sidebar-link.active svg, .sidebar-link:hover svg { color: #4f46e5; }
+        .main-header { background-color: #ffffff; border-bottom: 1px solid #e2e8f0; }
+        .card { background-color: #ffffff; border-radius: 0.75rem; box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1); }
+        .btn-primary { background-color: #4f46e5; color: white; transition: background-color 0.3s; }
+        .btn-primary:hover { background-color: #4338ca; }
+        .btn-secondary { background-color: #e2e8f0; color: #1e293b; transition: background-color 0.3s; }
+        .btn-secondary:hover { background-color: #cbd5e1; }
+        .status-pill { padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+        .status-bajo { background-color: #fee2e2; color: #ef4444; }
+        .status-medio { background-color: #fef9c3; color: #eab308; }
+        .status-ok { background-color: #dcfce7; color: #22c55e; }
+        .modal-backdrop { background-color: rgba(0,0,0,0.5); }
+        #toast-container { position: fixed; bottom: 1.5rem; right: 1.5rem; z-index: 100; display: flex; flex-direction: column; gap: 0.75rem;}
+        .toast { background-color: #fff; color: #1f2937; padding: 1rem; border-radius: 0.5rem; box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1); display: flex; align-items: center; gap: 0.75rem; animation: fadeIn 0.3s ease, fadeOut 0.3s ease 2.7s forwards; }
+        .toast-success { border-left: 4px solid #22c55e; } .toast-success .icon { color: #22c55e; }
+        .toast-error { border-left: 4px solid #ef4444; } .toast-error .icon { color: #ef4444; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(100%); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes fadeOut { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(100%); } }
+    </style>
+</head>
+<body>
+    <div id="toast-container"></div>
+    <div id="auth-container" class="w-full min-h-screen flex items-center justify-center bg-slate-100 p-4"></div>
+    <div id="app-container" class="hidden h-screen w-full"></div>
+    <div id="modals-container"></div>
+
+<script>
+// --- STATE MANAGEMENT & DATABASE SIMULATION ---
+let appState = {};
+let dashboardChartInstance;
+
+/**
+ * Initializes the default data for the application.
+ * This is used when the app is run for the first time or localStorage is cleared.
+ */
+function initializeDefaultData() {
+    return {
+        users: [
+            { id: 1, name: 'Gerente General', email: 'admin@stockstep.com', password: 'admin123', role: 'admin' },
+            { id: 2, name: 'Vendedor de Piso', email: 'vendedor@stockstep.com', password: 'user123', role: 'vendedor' },
+        ],
+        products: [
+            { sku: 'CAS-001', name: 'Zapato Casual Piel', category: 'Caballero', price: 1299.00, stock: 50, supplierId: 1 },
+            { sku: 'DAM-001', name: 'Zapatilla Tacón Aguja', category: 'Dama', price: 1499.00, stock: 25, supplierId: 2 },
+            { sku: 'ESC-001', name: 'Mocasín Escolar', category: 'Escolar', price: 899.00, stock: 120, supplierId: 1 },
+            { sku: 'BOT-001', name: 'Bota Chukka Gamuza', category: 'Caballero', price: 1899.00, stock: 40, supplierId: 2 },
+        ],
+        suppliers: [
+            { id: 1, name: 'Curtidos de León, S.A.', contact: 'juan.perez@curtidos.com', materials: 'Piel Vacuno, Gamuza' },
+            { id: 2, name: 'Suelas Modernas de Gto', contact: 'ventas@suelasmodernas.com', materials: 'Suela TR, Suela de Goma' },
+        ],
+        sales: [
+            { id: 1001, date: '2025-08-28', total: 1299.00, userId: 2, items: [{ sku: 'CAS-001', name: 'Zapato Casual Piel', qty: 1, price: 1299.00 }] },
+            { id: 1002, date: new Date().toISOString().slice(0,10), total: 2998.00, userId: 2, items: [{ sku: 'DAM-001', name: 'Zapatilla Tacón Aguja', qty: 2, price: 1499.00 }] },
+        ],
+        currentUser: null,
+        nextIds: { users: 3, products: 5, suppliers: 3, sales: 1003 }
+    };
+}
+
+/**
+ * Loads data from localStorage. If no data is found, initializes with default data.
+ */
+function loadDataFromStorage() {
+    const storedState = localStorage.getItem('stockStepState');
+    if (storedState) {
+        try {
+            appState = JSON.parse(storedState);
+            if (!appState.users || !appState.products) throw new Error("Invalid data structure");
+        } catch(e) {
+            console.error("Failed to parse localStorage, resetting data.", e);
+            appState = initializeDefaultData();
+            saveDataToStorage();
+        }
+    } else {
+        appState = initializeDefaultData();
+        saveDataToStorage();
+    }
+}
+
+/**
+ * Saves the current state to localStorage.
+ */
+function saveDataToStorage() {
+    localStorage.setItem('stockStepState', JSON.stringify(appState));
+}
+
+// --- UI UTILITIES ---
+function render(containerId, content) { document.getElementById(containerId).innerHTML = content; }
+
+function showToast(message, type = 'success') {
+    const container = document.getElementById('toast-container');
+    const toast = document.createElement('div');
+    const iconType = type === 'success' ? 'check-circle' : 'alert-circle';
+    toast.className = `toast toast-${type}`;
+    toast.innerHTML = `<i data-lucide="${iconType}" class="w-6 h-6 icon"></i><span>${message}</span>`;
+    container.appendChild(toast);
+    lucide.createIcons();
+    setTimeout(() => { toast.remove(); }, 3000);
+}
+
+// --- AUTHENTICATION & APP SHELL ---
+function renderAuthScreen() {
+    const content = `
+        <div class="w-full max-w-sm">
+            <div class="card p-8">
+                <h1 class="text-2xl font-bold text-center text-gray-800 mb-2">StockStep</h1>
+                <p class="text-center text-gray-500 mb-6">Gestión de Inventario</p>
+                <div id="login-error" class="text-red-500 text-sm mb-4 text-center hidden"></div>
+                <form onsubmit="handleLogin(event)">
+                    <div class="mb-4">
+                        <label for="email" class="block text-gray-700 text-sm font-bold mb-2">Correo Electrónico</label>
+                        <input type="email" id="email" value="admin@stockstep.com" class="shadow-sm appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:ring-2 focus:ring-indigo-300" required>
+                    </div>
+                    <div class="mb-6">
+                        <label for="password" class="block text-gray-700 text-sm font-bold mb-2">Contraseña</label>
+                        <input type="password" id="password" value="admin123" class="shadow-sm appearance-none border rounded w-full py-2 px-3 text-gray-700 mb-3 leading-tight focus:outline-none focus:ring-2 focus:ring-indigo-300" required>
+                    </div>
+                    <button type="submit" class="btn-primary w-full font-bold py-2 px-4 rounded-lg">Acceder</button>
+                </form>
+            </div>
+        </div>`;
+    render('auth-container', content);
+}
+
+function renderAppShell() {
+    const { currentUser } = appState;
+    const initial = currentUser.name.split(' ').map(n => n[0]).join('');
+    
+    const adminLinks = [ 
+        { id: 'dashboard', icon: 'layout-dashboard', text: 'Dashboard' }, 
+        { id: 'inventario', icon: 'boxes', text: 'Inventario' },
+        { id: 'ventas', icon: 'shopping-cart', text: 'Ventas' },
+        { id: 'proveedores', icon: 'truck', text: 'Proveedores' },
+    ];
+    const userLinks = [ 
+        { id: 'inventario', icon: 'boxes', text: 'Inventario' },
+        { id: 'ventas', icon: 'shopping-cart', text: 'Ventas' }
+    ];
+    
+    const linksToShow = currentUser.role === 'admin' ? adminLinks : userLinks;
+    const navLinksHTML = linksToShow.map(link => `<a href="#${link.id}" class="sidebar-link flex items-center px-4 py-3 rounded-lg text-gray-700" onclick="showPage('${link.id}', this)"><i data-lucide="${link.icon}" class="w-5 h-5 mr-3 text-gray-500"></i>${link.text}</a>`).join('');
+
+    let footerLinksHTML = '';
+    if (currentUser.role === 'admin') {
+        footerLinksHTML += `<a href="#configuracion" class="sidebar-link flex items-center px-4 py-3 rounded-lg text-gray-700" onclick="showPage('configuracion', this)"><i data-lucide="settings" class="w-5 h-5 mr-3 text-gray-500"></i>Configuración</a>`;
+    }
+    footerLinksHTML += `<a href="#" onclick="handleLogout()" class="sidebar-link flex items-center px-4 py-3 rounded-lg text-gray-700"><i data-lucide="log-out" class="w-5 h-5 mr-3 text-gray-500"></i>Cerrar Sesión</a>`;
+
+    const content = `
+        <aside class="sidebar w-64 flex-shrink-0 flex-col hidden lg:flex" id="sidebar">
+            <div class="h-20 flex items-center justify-center px-4 border-b text-indigo-600 font-bold text-xl">StockStep</div>
+            <nav class="flex-1 px-4 py-6 space-y-1">${navLinksHTML}</nav>
+            <div class="px-4 py-4 border-t">${footerLinksHTML}</div>
+        </aside>
+        <main class="flex-1 flex flex-col overflow-hidden">
+            <header class="main-header h-20 flex-shrink-0 flex items-center justify-between px-4 sm:px-8">
+                <div class="flex items-center">
+                    <button onclick="toggleSidebar()" class="lg:hidden mr-4 text-gray-600"><i data-lucide="menu" class="w-6 h-6"></i></button>
+                    <h1 id="page-title" class="text-xl sm:text-2xl font-bold text-gray-800"></h1>
+                </div>
+                <div class="flex items-center space-x-2 sm:space-x-6">
+                    <div id="search-bar-container" class="relative hidden sm:block"></div>
+                    <div class="flex items-center space-x-3">
+                         <img src="https://placehold.co/40x40/EFEFEF/333333?text=${initial}" alt="Avatar" class="w-10 h-10 rounded-full">
+                        <div class="hidden md:block">
+                            <p id="user-name" class="font-semibold text-gray-800">${currentUser.name}</p>
+                            <p class="text-sm text-gray-500 capitalize">${currentUser.role}</p>
+                        </div>
+                    </div>
+                </div>
+            </header>
+            <div id="page-content-container" class="flex-1 overflow-y-auto p-4 sm:p-8"></div>
+        </main>`;
+    render('app-container', content);
+    renderAllPages();
+    lucide.createIcons();
+}
+
+function renderAllPages() {
+    document.getElementById('page-content-container').innerHTML = `
+        <div id="dashboard-page" class="page"></div>
+        <div id="inventario-page" class="page hidden"></div>
+        <div id="ventas-page" class="page hidden"></div>
+        <div id="proveedores-page" class="page hidden"></div>
+        <div id="configuracion-page" class="page hidden"></div>
+    `;
+    renderDashboard();
+    renderInventoryPage();
+    renderSalesPage();
+    renderSuppliersPage();
+    renderSettingsPage();
+}
+
+// --- PAGE RENDERERS ---
+function renderDashboard() {
+    const totalProducts = appState.products.length;
+    const lowStockCount = appState.products.filter(p => p.stock < 30).length;
+    const totalSuppliers = appState.suppliers.length;
+    const salesTodayCount = appState.sales.filter(s => s.date === new Date().toISOString().slice(0,10)).length;
+    
+    // Chart data
+    const salesByDay = appState.sales.reduce((acc, sale) => {
+        const day = sale.date;
+        acc[day] = (acc[day] || 0) + sale.total;
+        return acc;
+    }, {});
+    const sortedDays = Object.keys(salesByDay).sort((a,b) => new Date(a) - new Date(b));
+    const chartLabels = sortedDays.slice(-7); // Last 7 days
+    const chartData = chartLabels.map(day => salesByDay[day]);
+
+    document.getElementById('dashboard-page').innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+            <div class="card p-6 flex items-center"><div class="p-4 bg-blue-100 rounded-lg mr-4"><i data-lucide="boxes" class="w-8 h-8 text-blue-600"></i></div><div><p class="text-gray-500 text-sm">Productos Totales</p><p class="text-2xl font-bold text-gray-800">${totalProducts}</p></div></div>
+            <div class="card p-6 flex items-center"><div class="p-4 bg-yellow-100 rounded-lg mr-4"><i data-lucide="alert-triangle" class="w-8 h-8 text-yellow-600"></i></div><div><p class="text-gray-500 text-sm">Stock Bajo</p><p class="text-2xl font-bold text-gray-800">${lowStockCount}</p></div></div>
+            <div class="card p-6 flex items-center"><div class="p-4 bg-green-100 rounded-lg mr-4"><i data-lucide="shopping-cart" class="w-8 h-8 text-green-600"></i></div><div><p class="text-gray-500 text-sm">Ventas de Hoy</p><p class="text-2xl font-bold text-gray-800">${salesTodayCount}</p></div></div>
+            <div class="card p-6 flex items-center"><div class="p-4 bg-purple-100 rounded-lg mr-4"><i data-lucide="truck" class="w-8 h-8 text-purple-600"></i></div><div><p class="text-gray-500 text-sm">Proveedores</p><p class="text-2xl font-bold text-gray-800">${totalSuppliers}</p></div></div>
+        </div>
+        <div class="card p-6"><h3 class="text-lg font-semibold text-gray-800 mb-4">Ventas de los Últimos 7 Días</h3><canvas id="dashboardChart"></canvas></div>
+    `;
+    if (dashboardChartInstance) dashboardChartInstance.destroy();
+    dashboardChartInstance = new Chart(document.getElementById('dashboardChart').getContext('2d'), { 
+        type: 'line', 
+        data: { labels: chartLabels, datasets: [{ label: 'Ventas (MXN)', data: chartData, backgroundColor: 'rgba(79, 70, 229, 0.1)', borderColor: '#4f46e5', tension: 0.3, fill: true }] }, 
+        options: { responsive: true, scales: { y: { beginAtZero: true } } } 
+    });
+}
+
+function renderInventoryPage(filter = '') {
+    const filteredProducts = appState.products.filter(p => p.sku.toLowerCase().includes(filter.toLowerCase()) || p.name.toLowerCase().includes(filter.toLowerCase()));
+    const tableRows = filteredProducts.map(p => {
+        const stockStatus = p.stock <= 0 ? 'bajo' : (p.stock < 30 ? 'medio' : 'ok');
+        const statusText = p.stock <= 0 ? 'Sin stock' : (p.stock < 30 ? 'Bajo' : 'OK');
+        const isAdmin = appState.currentUser.role === 'admin';
+        return `<tr class="border-b hover:bg-gray-50">
+            <td class="p-4 font-mono text-sm text-gray-600">${p.sku}</td>
+            <td class="p-4 font-medium text-gray-800">${p.name}</td>
+            <td class="p-4 text-gray-600">${p.category}</td>
+            <td class="p-4 font-mono text-gray-800">$${p.price.toFixed(2)}</td>
+            <td class="p-4 font-medium text-gray-800">${p.stock}</td>
+            <td class="p-4"><span class="status-pill status-${stockStatus}">${statusText}</span></td>
+            <td class="p-4"><div class="flex space-x-2">
+                <button onclick="openSellModal('${p.sku}')" class="text-white bg-green-600 hover:bg-green-700 p-2 rounded-lg" title="Vender"><i data-lucide="dollar-sign" class="w-4 h-4"></i></button>
+                ${isAdmin ? `<button onclick="openEditProductModal('${p.sku}')" class="text-gray-500 hover:text-blue-600 p-2" title="Editar"><i data-lucide="edit-3" class="w-4 h-4"></i></button><button onclick="handleDeleteProduct('${p.sku}')" class="text-gray-500 hover:text-red-600 p-2" title="Eliminar"><i data-lucide="trash-2" class="w-4 h-4"></i></button>` : ''}
+            </div></td>
+        </tr>`;
+    }).join('');
+    const isAdmin = appState.currentUser.role === 'admin';
+    document.getElementById('inventario-page').innerHTML = `<div class="card p-6"><div class="flex flex-col sm:flex-row justify-between items-center mb-6 gap-4">${isAdmin ? `<h2 class="text-xl font-bold text-gray-800">Gestión de Inventario</h2><button onclick="openAddProductModal()" class="btn-primary font-bold py-2 px-4 rounded-lg flex items-center whitespace-nowrap"><i data-lucide="plus-circle" class="w-5 h-5 mr-2"></i>Agregar Producto</button>` : '<h2 class="text-xl font-bold text-gray-800">Consultar Inventario</h2><div></div>'}</div><div class="overflow-x-auto"><table class="w-full text-left"><thead><tr class="border-b bg-gray-50"><th class="p-4 font-semibold">SKU</th><th class="p-4 font-semibold">Producto</th><th class="p-4 font-semibold">Categoría</th><th class="p-4 font-semibold">Precio</th><th class="p-4 font-semibold">Stock</th><th class="p-4 font-semibold">Estado</th><th class="p-4 font-semibold">Acciones</th></tr></thead><tbody>${tableRows}</tbody></table></div></div>`;
+    lucide.createIcons();
+}
+
+function renderSalesPage(filter = '') {
+    const filteredSales = appState.sales.filter(s => `venta-${s.id}`.includes(filter.toLowerCase()) || s.items.some(i => i.name.toLowerCase().includes(filter.toLowerCase())));
+    const tableRows = filteredSales.map(s => {
+        const user = appState.users.find(u => u.id === s.userId);
+        const itemsSold = s.items.map(item => `<li>${item.qty} x ${item.name}</li>`).join('');
+        return `<tr class="border-b hover:bg-gray-50">
+            <td class="p-4 font-mono text-sm text-gray-600">VENTA-${s.id}</td>
+            <td class="p-4 text-gray-600">${s.date}</td>
+            <td class="p-4 font-medium text-gray-800">${user ? user.name : 'N/A'}</td>
+            <td class="p-4 text-sm text-gray-800"><ul>${itemsSold}</ul></td>
+            <td class="p-4 font-medium text-gray-800">$${s.total.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</td>
+        </tr>`;
+    }).join('');
+    document.getElementById('ventas-page').innerHTML = `<div class="card p-6"><h2 class="text-xl font-bold text-gray-800 mb-6">Historial de Ventas</h2><div class="overflow-x-auto"><table class="w-full text-left"><thead><tr class="border-b bg-gray-50"><th class="p-4 font-semibold">ID Venta</th><th class="p-4 font-semibold">Fecha</th><th class="p-4 font-semibold">Vendedor</th><th class="p-4 font-semibold">Productos</th><th class="p-4 font-semibold">Total</th></tr></thead><tbody>${tableRows}</tbody></table></div></div>`;
+}
+
+function renderSuppliersPage() {
+    // This page is admin-only, so no need for role checks here.
+    const tableRows = appState.suppliers.map(s => `
+        <tr class="border-b hover:bg-gray-50">
+            <td class="p-4 font-medium text-gray-800">${s.name}</td>
+            <td class="p-4 text-gray-600">${s.contact}</td>
+            <td class="p-4 text-gray-600 text-sm">${s.materials}</td>
+            <td class="p-4"><div class="flex space-x-2">
+                <button onclick="openEditSupplierModal(${s.id})" class="text-gray-500 hover:text-blue-600 p-2" title="Editar"><i data-lucide="edit-3" class="w-4 h-4"></i></button>
+                <button onclick="handleDeleteSupplier(${s.id})" class="text-gray-500 hover:text-red-600 p-2" title="Eliminar"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+            </div></td>
+        </tr>`).join('');
+    document.getElementById('proveedores-page').innerHTML = `<div class="card p-6"><div class="flex justify-between items-center mb-6"><h2 class="text-xl font-bold text-gray-800">Gestión de Proveedores</h2><button onclick="openAddSupplierModal()" class="btn-primary font-bold py-2 px-4 rounded-lg flex items-center"><i data-lucide="plus-circle" class="w-5 h-5 mr-2"></i>Agregar Proveedor</button></div><div class="overflow-x-auto"><table class="w-full text-left"><thead><tr class="border-b bg-gray-50"><th class="p-4 font-semibold">Nombre</th><th class="p-4 font-semibold">Contacto</th><th class="p-4 font-semibold">Materiales Principales</th><th class="p-4 font-semibold">Acciones</th></tr></thead><tbody>${tableRows}</tbody></table></div></div>`;
+    lucide.createIcons();
+}
+
+function renderSettingsPage() {
+    const usersTableRows = appState.users.map(user => `
+        <tr class="border-b hover:bg-gray-50">
+            <td class="p-4 font-medium text-gray-800">${user.name}</td>
+            <td class="p-4 text-gray-600">${user.email}</td>
+            <td class="p-4 text-gray-600 capitalize">${user.role}</td>
+            <td class="p-4"><button class="text-gray-500 hover:text-red-600 p-2" ${user.id === 1 ? 'disabled title="No se puede eliminar al admin principal"' : `onclick="handleDeleteUser(${user.id})"`}><i data-lucide="trash-2" class="w-5 h-5"></i></button></td>
+        </tr>`).join('');
+    
+    document.getElementById('configuracion-page').innerHTML = `<div class="grid grid-cols-1 lg:grid-cols-3 gap-8"><div class="lg:col-span-2 card p-6"><div class="flex justify-between items-center mb-6"><h3 class="text-lg font-semibold text-gray-800">Gestión de Usuarios</h3><button onclick="openAddUserModal()" class="btn-primary font-bold py-2 px-4 rounded-lg flex items-center"><i data-lucide="user-plus" class="w-5 h-5 mr-2"></i>Agregar Usuario</button></div><div class="overflow-x-auto"><table class="w-full text-left"><thead><tr class="border-b bg-gray-50"><th>Nombre</th><th>Correo</th><th>Rol</th><th>Acciones</th></tr></thead><tbody>${usersTableRows}</tbody></table></div></div><div class="card p-6"><h3 class="text-lg font-semibold text-gray-800 mb-4">Mi Perfil</h3><form onsubmit="handleProfileUpdate(event)"><div class="mb-4"><label for="profile-name" class="block text-gray-700 text-sm font-bold mb-2">Nombre</label><input type="text" id="profile-name" value="${appState.currentUser.name}" class="border rounded w-full py-2 px-3"></div><div class="mb-4"><label for="profile-email" class="block text-gray-700 text-sm font-bold mb-2">Correo</label><input type="email" value="${appState.currentUser.email}" class="border rounded w-full py-2 px-3 bg-gray-100" readonly></div><button type="submit" class="btn-primary w-full font-bold py-2 px-4 rounded-lg">Guardar Cambios</button></form></div></div>`;
+    lucide.createIcons();
+}
+
+// --- MODAL RENDERERS & HANDLERS ---
+function renderModals() {
+    const supplierOptions = appState.suppliers.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+    const content = `
+    <!-- Product Modals -->
+    <div id="add-product-modal" class="fixed inset-0 z-50 modal-backdrop items-center justify-center hidden"><div class="card p-8 w-full max-w-lg"><div class="flex justify-between items-center mb-6"><h3 class="text-xl font-bold">Agregar Producto</h3><button onclick="closeModal('add-product-modal')"><i data-lucide="x"></i></button></div><form onsubmit="handleAddProduct(event)"><div class="grid grid-cols-2 gap-4"><div class="col-span-2 sm:col-span-1"><label>SKU</label><input type="text" id="new-prod-sku" class="border rounded w-full p-2" required></div><div class="col-span-2 sm:col-span-1"><label>Categoría</label><select id="new-prod-category" class="border rounded w-full p-2"><option>Caballero</option><option>Dama</option><option>Escolar</option><option>Accesorios</option></select></div></div><div class="mt-4"><label>Nombre del Producto</label><input type="text" id="new-prod-name" class="border rounded w-full p-2" required></div><div class="grid grid-cols-2 gap-4 mt-4"><div class="col-span-2 sm:col-span-1"><label>Precio</label><input type="number" id="new-prod-price" class="border rounded w-full p-2" required min="0" step="0.01"></div><div class="col-span-2 sm:col-span-1"><label>Stock Inicial</label><input type="number" id="new-prod-stock" class="border rounded w-full p-2" required min="0"></div></div><div class="mt-4"><label>Proveedor</label><select id="new-prod-supplier" class="border rounded w-full p-2">${supplierOptions}</select></div><div class="flex justify-end gap-4 mt-6"><button type="button" class="btn-secondary font-bold py-2 px-4 rounded-lg" onclick="closeModal('add-product-modal')">Cancelar</button><button type="submit" class="btn-primary font-bold py-2 px-4 rounded-lg">Agregar</button></div></form></div></div>
+    <div id="edit-product-modal" class="fixed inset-0 z-50 modal-backdrop items-center justify-center hidden"><div class="card p-8 w-full max-w-lg"><div class="flex justify-between items-center mb-6"><h3 class="text-xl font-bold">Editar Producto</h3><button onclick="closeModal('edit-product-modal')"><i data-lucide="x"></i></button></div><form onsubmit="handleEditProduct(event)"><input type="hidden" id="edit-prod-original-sku"><div class="grid grid-cols-2 gap-4"><div class="col-span-2 sm:col-span-1"><label>SKU (no editable)</label><input type="text" id="edit-prod-sku" class="border rounded w-full p-2 bg-gray-100" readonly></div><div class="col-span-2 sm:col-span-1"><label>Categoría</label><select id="edit-prod-category" class="border rounded w-full p-2"><option>Caballero</option><option>Dama</option><option>Escolar</option><option>Accesorios</option></select></div></div><div class="mt-4"><label>Nombre del Producto</label><input type="text" id="edit-prod-name" class="border rounded w-full p-2" required></div><div class="grid grid-cols-2 gap-4 mt-4"><div class="col-span-2 sm:col-span-1"><label>Precio</label><input type="number" id="edit-prod-price" class="border rounded w-full p-2" required min="0" step="0.01"></div><div class="col-span-2 sm:col-span-1"><label>Stock</label><input type="number" id="edit-prod-stock" class="border rounded w-full p-2" required min="0"></div></div><div class="mt-4"><label>Proveedor</label><select id="edit-prod-supplier" class="border rounded w-full p-2">${supplierOptions}</select></div><div class="flex justify-end gap-4 mt-6"><button type="button" class="btn-secondary font-bold py-2 px-4 rounded-lg" onclick="closeModal('edit-product-modal')">Cancelar</button><button type="submit" class="btn-primary font-bold py-2 px-4 rounded-lg">Guardar Cambios</button></div></form></div></div>
+    <!-- Sale & User Modals -->
+    <div id="sell-product-modal" class="fixed inset-0 z-50 modal-backdrop items-center justify-center hidden"><div class="card p-8 w-full max-w-lg"><div class="flex justify-between items-center mb-6"><h3 class="text-xl font-bold">Registrar Venta</h3><button onclick="closeModal('sell-product-modal')"><i data-lucide="x"></i></button></div><form onsubmit="handleSellProduct(event)"><input type="hidden" id="sell-prod-sku"><h4 id="sell-prod-name" class="text-lg font-medium mb-2"></h4><p class="mb-4" id="sell-prod-stock"></p><div class="mb-6"><label>Cantidad a Vender</label><input type="number" id="sell-prod-qty" class="border rounded w-full p-2" required min="1"></div><div class="flex justify-end gap-4"><button type="button" class="btn-secondary font-bold py-2 px-4 rounded-lg" onclick="closeModal('sell-product-modal')">Cancelar</button><button type="submit" class="btn-primary font-bold py-2 px-4 rounded-lg">Vender</button></div></form></div></div>
+    <div id="add-user-modal" class="fixed inset-0 z-50 modal-backdrop items-center justify-center hidden"><div class="card p-8 w-full max-w-lg"><div class="flex justify-between items-center mb-6"><h3 class="text-xl font-bold">Agregar Usuario</h3><button onclick="closeModal('add-user-modal')"><i data-lucide="x"></i></button></div><form onsubmit="handleAddUser(event)"><div class="mb-4"><label>Nombre</label><input type="text" id="new-user-name" class="border rounded w-full p-2" required></div><div class="mb-4"><label>Correo</label><input type="email" id="new-user-email" class="border rounded w-full p-2" required></div><div class="mb-4"><label>Contraseña</label><input type="password" id="new-user-password" class="border rounded w-full p-2" required></div><div class="mb-6"><label>Rol</label><select id="new-user-role" class="border rounded w-full p-2"><option value="vendedor">Vendedor</option><option value="admin">Administrador</option></select></div><div class="flex justify-end gap-4"><button type="button" class="btn-secondary font-bold py-2 px-4 rounded-lg" onclick="closeModal('add-user-modal')">Cancelar</button><button type="submit" class="btn-primary font-bold py-2 px-4 rounded-lg">Agregar</button></div></form></div></div>
+    <!-- Supplier Modal -->
+    <div id="add-supplier-modal" class="fixed inset-0 z-50 modal-backdrop items-center justify-center hidden"><div class="card p-8 w-full max-w-lg"><div class="flex justify-between items-center mb-6"><h3 id="supplier-modal-title" class="text-xl font-bold">Agregar Proveedor</h3><button onclick="closeModal('add-supplier-modal')"><i data-lucide="x"></i></button></div><form onsubmit="handleAddSupplier(event)"><input type="hidden" id="edit-supplier-id"><div class="mb-4"><label>Nombre de la Empresa</label><input type="text" id="supplier-name" class="border rounded w-full p-2" required></div><div class="mb-4"><label>Contacto (Email)</label><input type="email" id="supplier-contact" class="border rounded w-full p-2" required></div><div class="mb-6"><label>Materiales Principales</label><input type="text" id="supplier-materials" placeholder="Ej: Piel, Suelas" class="border rounded w-full p-2" required></div><div class="flex justify-end gap-4"><button type="button" class="btn-secondary font-bold py-2 px-4 rounded-lg" onclick="closeModal('add-supplier-modal')">Cancelar</button><button type="submit" class="btn-primary font-bold py-2 px-4 rounded-lg">Guardar</button></div></form></div></div>
+    `;
+    render('modals-container', content);
+    lucide.createIcons();
+}
+
+function openModal(id) { document.getElementById(id).classList.remove('hidden'); document.getElementById(id).classList.add('flex'); }
+function closeModal(id) { document.getElementById(id).classList.add('hidden'); document.getElementById(id).classList.remove('flex'); }
+
+// --- EVENT HANDLERS & LOGIC ---
+// Auth & Navigation
+function handleLogin(event) {
+    event.preventDefault();
+    const email = document.getElementById('email').value;
+    const password = document.getElementById('password').value;
+    const user = appState.users.find(u => u.email === email && u.password === password);
+    if (user) {
+        appState.currentUser = user;
+        document.getElementById('auth-container').classList.add('hidden');
+        document.getElementById('app-container').classList.remove('hidden');
+        document.getElementById('app-container').classList.add('flex');
+        initializeApp();
+    } else { document.getElementById('login-error').textContent = 'Credenciales incorrectas.'; document.getElementById('login-error').classList.remove('hidden'); }
+}
+function handleLogout() { appState.currentUser = null; document.getElementById('auth-container').classList.remove('hidden'); document.getElementById('app-container').classList.add('hidden'); document.getElementById('app-container').classList.remove('flex'); }
+function handleSearch(page, query) {
+    if (page === 'inventario') { renderInventoryPage(query); } 
+    else if (page === 'ventas') { renderSalesPage(query); }
+}
+
+// Product Handlers
+function handleAddProduct(event) {
+    event.preventDefault();
+    const newProduct = { sku: document.getElementById('new-prod-sku').value.toUpperCase(), name: document.getElementById('new-prod-name').value, category: document.getElementById('new-prod-category').value, price: parseFloat(document.getElementById('new-prod-price').value), stock: parseInt(document.getElementById('new-prod-stock').value), supplierId: parseInt(document.getElementById('new-prod-supplier').value) };
+    if (appState.products.some(p => p.sku === newProduct.sku)) { showToast('Error: El SKU ya existe.', 'error'); return; }
+    appState.products.push(newProduct);
+    saveDataToStorage(); renderInventoryPage(); closeModal('add-product-modal'); showToast('Producto agregado con éxito.');
+}
+function handleEditProduct(event) {
+    event.preventDefault();
+    const product = appState.products.find(p => p.sku === document.getElementById('edit-prod-original-sku').value);
+    if (product) {
+        product.name = document.getElementById('edit-prod-name').value;
+        product.category = document.getElementById('edit-prod-category').value;
+        product.price = parseFloat(document.getElementById('edit-prod-price').value);
+        product.stock = parseInt(document.getElementById('edit-prod-stock').value);
+        product.supplierId = parseInt(document.getElementById('edit-prod-supplier').value);
+        saveDataToStorage(); renderInventoryPage(); closeModal('edit-product-modal'); showToast('Producto actualizado con éxito.');
+    } else { showToast('Error al actualizar el producto.', 'error'); }
+}
+function handleDeleteProduct(sku) {
+    if (window.confirm(`¿Seguro que quieres eliminar el producto ${sku}? Esta acción no se puede deshacer.`)) {
+        appState.products = appState.products.filter(p => p.sku !== sku);
+        saveDataToStorage(); renderInventoryPage(); showToast('Producto eliminado.');
+    }
+}
+
+// Sale Handler
+function handleSellProduct(event) {
+    event.preventDefault();
+    const sku = document.getElementById('sell-prod-sku').value;
+    const qty = parseInt(document.getElementById('sell-prod-qty').value);
+    const product = appState.products.find(p => p.sku === sku);
+    if (qty > product.stock) { showToast('No puedes vender más de lo que hay en stock.', 'error'); return; }
+    product.stock -= qty;
+    
+    const saleTotal = product.price * qty;
+    const newSale = { id: appState.nextIds.sales++, date: new Date().toISOString().slice(0, 10), userId: appState.currentUser.id, items: [{ sku: product.sku, name: product.name, qty: qty, price: product.price }], total: saleTotal };
+    appState.sales.unshift(newSale);
+    
+    saveDataToStorage(); 
+    renderInventoryPage(); 
+    renderSalesPage();
+    if(document.getElementById('dashboard-page')) renderDashboard();
+    closeModal('sell-product-modal'); 
+    showToast(`Venta de ${qty} x ${product.name} registrada.`);
+}
+
+// Supplier Handlers
+function handleAddSupplier(event) {
+    event.preventDefault();
+    const id = document.getElementById('edit-supplier-id').value;
+    const supplierData = { name: document.getElementById('supplier-name').value, contact: document.getElementById('supplier-contact').value, materials: document.getElementById('supplier-materials').value };
+    if (id) {
+        const supplier = appState.suppliers.find(s => s.id == id);
+        Object.assign(supplier, supplierData);
+        showToast('Proveedor actualizado.');
+    } else {
+        supplierData.id = appState.nextIds.suppliers++;
+        appState.suppliers.push(supplierData);
+        showToast('Proveedor agregado.');
+    }
+    saveDataToStorage(); renderSuppliersPage(); closeModal('add-supplier-modal');
+}
+function handleDeleteSupplier(id) {
+    if (appState.products.some(p => p.supplierId === id)) {
+        showToast('No se puede eliminar: Proveedor con productos asignados.', 'error');
+        return;
+    }
+    if (window.confirm('¿Seguro que quieres eliminar a este proveedor?')) {
+        appState.suppliers = appState.suppliers.filter(s => s.id !== id);
+        saveDataToStorage(); renderSuppliersPage(); showToast('Proveedor eliminado.');
+    }
+}
+
+// User & Settings Handlers
+function handleAddUser(event) {
+    event.preventDefault();
+    const newUser = { id: appState.nextIds.users++, name: document.getElementById('new-user-name').value, email: document.getElementById('new-user-email').value, password: document.getElementById('new-user-password').value, role: document.getElementById('new-user-role').value };
+    if (appState.users.some(u => u.email === newUser.email)) { showToast('Error: El correo ya está registrado.', 'error'); return; }
+    appState.users.push(newUser);
+    saveDataToStorage(); renderSettingsPage(); closeModal('add-user-modal'); showToast('Usuario agregado.');
+}
+function handleProfileUpdate(event) {
+    event.preventDefault();
+    const newName = document.getElementById('profile-name').value;
+    appState.currentUser.name = newName;
+    const userInDb = appState.users.find(u => u.id === appState.currentUser.id);
+    if (userInDb) userInDb.name = newName;
+    saveDataToStorage(); document.getElementById('user-name').textContent = newName; showToast('Perfil actualizado.');
+}
+function handleDeleteUser(id) {
+    if (window.confirm('¿Seguro que quieres eliminar a este usuario?')) {
+        appState.users = appState.users.filter(u => u.id !== id);
+        saveDataToStorage(); renderSettingsPage(); showToast('Usuario eliminado.');
+    }
+}
+
+// --- MODAL OPENERS ---
+function openAddProductModal() { openModal('add-product-modal'); }
+function openEditProductModal(sku) {
+    const product = appState.products.find(p => p.sku === sku);
+    if (product) {
+        document.getElementById('edit-prod-original-sku').value = sku;
+        document.getElementById('edit-prod-sku').value = product.sku;
+        document.getElementById('edit-prod-name').value = product.name;
+        document.getElementById('edit-prod-category').value = product.category;
+        document.getElementById('edit-prod-price').value = product.price.toFixed(2);
+        document.getElementById('edit-prod-stock').value = product.stock;
+        document.getElementById('edit-prod-supplier').value = product.supplierId;
+        openModal('edit-product-modal');
+    }
+}
+function openSellModal(sku) {
+    const product = appState.products.find(p => p.sku === sku);
+    if (product) {
+        document.getElementById('sell-prod-sku').value = sku;
+        document.getElementById('sell-prod-name').textContent = product.name;
+        document.getElementById('sell-prod-stock').textContent = `Stock actual: ${product.stock}`;
+        document.getElementById('sell-prod-qty').max = product.stock;
+        openModal('sell-product-modal');
+    }
+}
+function openAddSupplierModal() {
+    document.getElementById('add-supplier-modal').querySelector('form').reset();
+    document.getElementById('edit-supplier-id').value = '';
+    document.getElementById('supplier-modal-title').textContent = 'Agregar Proveedor';
+    openModal('add-supplier-modal');
+}
+function openEditSupplierModal(id) {
+    const supplier = appState.suppliers.find(s => s.id === id);
+    if(supplier) {
+        document.getElementById('supplier-modal-title').textContent = 'Editar Proveedor';
+        document.getElementById('edit-supplier-id').value = supplier.id;
+        document.getElementById('supplier-name').value = supplier.name;
+        document.getElementById('supplier-contact').value = supplier.contact;
+        document.getElementById('supplier-materials').value = supplier.materials;
+        openModal('add-supplier-modal');
+    }
+}
+function openAddUserModal() { openModal('add-user-modal'); }
+
+// --- APP INITIALIZATION & NAVIGATION ---
+function initializeApp() { 
+    renderAppShell(); 
+    renderModals();
+    const defaultPage = appState.currentUser.role === 'admin' ? 'dashboard' : 'inventario';
+    showPage(defaultPage); 
+}
+function showPage(pageId, element) {
+    document.querySelectorAll('.page').forEach(p => p.classList.add('hidden'));
+    document.getElementById(`${pageId}-page`).classList.remove('hidden');
+    
+    document.querySelectorAll('.sidebar-link').forEach(l => l.classList.remove('active'));
+    // Find the correct link to activate
+    const linkToActivate = element || document.querySelector(`.sidebar-link[href="#${pageId}"]`);
+    if(linkToActivate){
+        linkToActivate.classList.add('active');
+        document.getElementById('page-title').textContent = linkToActivate.textContent.trim();
+    }
+    
+    const searchContainer = document.getElementById('search-bar-container');
+    if (pageId === 'inventario' || pageId === 'ventas') {
+        const placeholder = pageId === 'inventario' ? 'Buscar por SKU o nombre...' : 'Buscar por ID o producto...';
+        searchContainer.innerHTML = `<i data-lucide="search" class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400"></i><input type="text" onkeyup="handleSearch('${pageId}', this.value)" placeholder="${placeholder}" class="pl-10 pr-4 py-2 w-64 border rounded-lg">`;
+        lucide.createIcons();
+    } else {
+        searchContainer.innerHTML = '';
+    }
+}
+function toggleSidebar() { document.getElementById('sidebar').classList.toggle('hidden'); }
+
+// --- STARTUP ---
+document.addEventListener('DOMContentLoaded', () => { 
+    loadDataFromStorage(); 
+    renderAuthScreen(); 
+});
+</script>
+</body>
+</html>
